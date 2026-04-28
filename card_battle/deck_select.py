@@ -5,6 +5,7 @@
   2. 从12张伙伴卡中选3张
 """
 import pygame
+import math
 from cards import CARD_DEFS, COMPANION_DEFS, FULL_CARD_POOL, FULL_COMPANION_POOL, DEFAULT_DECK, DEFAULT_COMPANIONS
 
 # 花色颜色
@@ -29,13 +30,15 @@ CONFIRM_HOVER  = (80, 210, 100)
 RESET_COLOR    = (180, 80, 60)
 RESET_HOVER    = (210, 100, 80)
 
-CARD_W, CARD_H = 88, 58
+# 卡牌基础尺寸（用于计算缩放）
+BASE_CARD_W, BASE_CARD_H = 88, 58
+BASE_COMP_W, BASE_COMP_H = 110, 68
 CARD_GAP_X, CARD_GAP_Y = 6, 6
-COLS = 10   # 每行10张（按花色排列，每花色一行）
-
-COMP_W, COMP_H = 110, 68
 COMP_GAP_X, COMP_GAP_Y = 8, 8
-COMP_COLS = 6   # 每行6张伙伴
+
+# 最小/最大窗口尺寸
+MIN_WINDOW_W = 800
+MIN_WINDOW_H = 600
 
 
 class DeckSelectScreen:
@@ -74,6 +77,83 @@ class DeckSelectScreen:
         # 滚动偏移（暂不需要，卡牌全部可见）
         self._scroll_y = 0
 
+        # 自适应布局参数
+        self._update_layout_params()
+
+    def _update_layout_params(self):
+        """根据当前窗口大小更新布局参数"""
+        w, h = self.w, self.h
+
+        # 计算可用空间（减去标题、按钮区域）
+        header_h = 70  # 标题区域高度
+        btn_area_h = 70  # 按钮区域高度
+        available_h = h - header_h - btn_area_h
+        available_w = w - 60  # 左右各留 30px
+
+        # 计算卡牌缩放比例
+        # 普通卡：4行（4个花色），每行最多10张
+        # 伙伴卡：4行，每行最多3张
+        is_companion = self.phase == 'companions'
+
+        if is_companion:
+            base_card_w = BASE_COMP_W
+            base_card_h = BASE_COMP_H
+            cards_per_suit = 3  # 每个花色3张伙伴
+        else:
+            base_card_w = BASE_CARD_W
+            base_card_h = BASE_CARD_H
+            cards_per_suit = 10  # 每个花色10张卡
+
+        # 计算每行能容纳的最大卡牌数
+        gap = COMP_GAP_X if is_companion else CARD_GAP_X
+        row_gap = COMP_GAP_Y + 8 if is_companion else CARD_GAP_Y + 4
+
+        # 计算最大列数（考虑右侧面板空间）
+        panel_min_w = 180  # 右侧面板最小宽度
+        grid_max_w = available_w - panel_min_w - 20
+
+        # 计算合适的缩放比例
+        # 首先计算不缩放时需要的空间
+        unscaled_row_w = cards_per_suit * (base_card_w + gap) - gap
+        unscaled_total_h = 4 * (base_card_h + row_gap) - row_gap
+
+        # 计算缩放比例
+        scale_w = grid_max_w / unscaled_row_w if unscaled_row_w > grid_max_w else 1.0
+        scale_h = available_h / unscaled_total_h if unscaled_total_h > available_h else 1.0
+        scale = min(scale_w, scale_h, 1.2)  # 最大放大1.2倍
+        scale = max(scale, 0.6)  # 最小缩小0.6倍
+
+        self.card_scale = scale
+        self.card_w = int(base_card_w * scale)
+        self.card_h = int(base_card_h * scale)
+        self.gap_x = int(gap * scale)
+        self.row_gap = int(row_gap * scale)
+
+        # 计算实际列数
+        self.max_cols = cards_per_suit  # 固定行数，按花色排列
+
+        # 计算面板位置
+        self.grid_left = 30
+        self.grid_top = header_h
+
+        # 计算右侧面板位置
+        grid_total_w = self.max_cols * (self.card_w + self.gap_x) - self.gap_x
+        self.panel_x = self.grid_left + grid_total_w + 20
+        self.panel_w = max(panel_min_w, w - self.panel_x - 10)
+        self.panel_y = header_h
+        self.panel_h = available_h
+
+    def _handle_resize(self, new_w: int, new_h: int):
+        """处理窗口大小变化"""
+        # 确保最小窗口大小
+        new_w = max(new_w, MIN_WINDOW_W)
+        new_h = max(new_h, MIN_WINDOW_H)
+        self.w, self.h = new_w, new_h
+        # 重新设置窗口大小
+        self.screen = pygame.display.set_mode((new_w, new_h), pygame.RESIZABLE)
+        # 更新布局参数
+        self._update_layout_params()
+
     # ── 当前选择列表 ──────────────────────────────────────────────────────────
     @property
     def _current_selection(self) -> list[str]:
@@ -93,6 +173,11 @@ class DeckSelectScreen:
     # ── 事件处理 ──────────────────────────────────────────────────────────────
     def handle_event(self, event: pygame.event.Event):
         if self.done:
+            return
+
+        # 窗口大小变化事件
+        if event.type == pygame.VIDEORESIZE:
+            self._handle_resize(event.w, event.h)
             return
 
         if event.type == pygame.MOUSEMOTION:
@@ -151,6 +236,8 @@ class DeckSelectScreen:
                 # 两人都选完普通卡，进入伙伴选择
                 self.phase = 'companions'
                 self.current_player = 1
+                # 阶段切换，重新计算布局参数
+                self._update_layout_params()
         else:  # companions
             if self.current_player == 1:
                 self.current_player = 2
@@ -179,6 +266,12 @@ class DeckSelectScreen:
 
     # ── 渲染 ──────────────────────────────────────────────────────────────────
     def draw(self):
+        # 每帧更新窗口大小和布局参数
+        current_w, current_h = self.screen.get_size()
+        if current_w != self.w or current_h != self.h:
+            self.w, self.h = current_w, current_h
+            self._update_layout_params()
+
         self._card_rects.clear()
         surf = self.screen
         surf.fill(BG_COLOR)
@@ -206,31 +299,30 @@ class DeckSelectScreen:
         sub = self.font_small.render("点击卡牌选择/取消，选满10张后按 Enter 或点击「确认」", True, DIM_COLOR)
         surf.blit(sub, (w // 2 - sub.get_width() // 2, 52))
 
-        # 卡牌网格（按花色分行）
-        grid_top = 80
+        # 卡牌网格（按花色分行）- 使用自适应布局参数
         sel = self._current_selection
 
         for suit_idx, suit in enumerate(SUIT_ORDER):
             suit_cards = [cid for cid in FULL_CARD_POOL if CARD_DEFS[cid].suit == suit]
-            row_y = grid_top + suit_idx * (CARD_H + CARD_GAP_Y + 4)
+            row_y = self.grid_top + suit_idx * (self.card_h + self.row_gap)
 
             # 花色标签
             sc = SUIT_COLOR[suit]
             label = self.font_small.render(suit, True, sc)
-            surf.blit(label, (8, row_y + CARD_H // 2 - label.get_height() // 2))
+            surf.blit(label, (8, row_y + self.card_h // 2 - label.get_height() // 2))
 
             for col_idx, cid in enumerate(suit_cards):
-                cx = 30 + col_idx * (CARD_W + CARD_GAP_X)
+                cx = self.grid_left + col_idx * (self.card_w + self.gap_x)
                 cy = row_y
-                rect = pygame.Rect(cx, cy, CARD_W, CARD_H)
+                rect = pygame.Rect(cx, cy, self.card_w, self.card_h)
                 self._card_rects[cid] = rect
                 self._draw_card(surf, cid, rect, cid in sel, self._hover_id == cid)
 
-        # 已选列表（右侧面板）
-        panel_x = 30 + COLS * (CARD_W + CARD_GAP_X) + 10
-        panel_w = w - panel_x - 10
-        panel_y = 80
-        panel_h = 4 * (CARD_H + CARD_GAP_Y + 4)
+        # 已选列表（右侧面板）- 使用自适应布局参数
+        panel_x = self.panel_x
+        panel_w = self.panel_w
+        panel_y = self.panel_y
+        panel_h = self.panel_h
         pygame.draw.rect(surf, PANEL_COLOR, (panel_x, panel_y, panel_w, panel_h), border_radius=6)
         pygame.draw.rect(surf, BORDER_COLOR, (panel_x, panel_y, panel_w, panel_h), 1, border_radius=6)
 
@@ -259,30 +351,29 @@ class DeckSelectScreen:
         sub = self.font_small.render("从12张伙伴卡中选3张，按 Enter 或点击「确认」", True, DIM_COLOR)
         surf.blit(sub, (w // 2 - sub.get_width() // 2, 52))
 
-        # 伙伴卡网格（按花色分组）
-        grid_top = 90
+        # 伙伴卡网格（按花色分组）- 使用自适应布局参数
         sel = self._current_selection
 
         for suit_idx, suit in enumerate(SUIT_ORDER):
             comp_ids = [cid for cid in FULL_COMPANION_POOL if COMPANION_DEFS[cid].suit == suit]
-            row_y = grid_top + suit_idx * (COMP_H + COMP_GAP_Y + 8)
+            row_y = self.grid_top + suit_idx * (self.card_h + self.row_gap)
 
             sc = SUIT_COLOR[suit]
             label = self.font_small.render(suit, True, sc)
-            surf.blit(label, (8, row_y + COMP_H // 2 - label.get_height() // 2))
+            surf.blit(label, (8, row_y + self.card_h // 2 - label.get_height() // 2))
 
             for col_idx, cid in enumerate(comp_ids):
-                cx = 30 + col_idx * (COMP_W + COMP_GAP_X)
+                cx = self.grid_left + col_idx * (self.card_w + self.gap_x)
                 cy = row_y
-                rect = pygame.Rect(cx, cy, COMP_W, COMP_H)
+                rect = pygame.Rect(cx, cy, self.card_w, self.card_h)
                 self._card_rects[cid] = rect
                 self._draw_companion_card(surf, cid, rect, cid in sel, self._hover_id == cid)
 
-        # 已选列表
-        panel_x = 30 + COMP_COLS * (COMP_W + COMP_GAP_X) + 10
-        panel_w = w - panel_x - 10
-        panel_y = 90
-        panel_h = 4 * (COMP_H + COMP_GAP_Y + 8)
+        # 已选列表 - 使用自适应布局参数
+        panel_x = self.panel_x
+        panel_w = self.panel_w
+        panel_y = self.panel_y
+        panel_h = self.panel_h
         pygame.draw.rect(surf, PANEL_COLOR, (panel_x, panel_y, panel_w, panel_h), border_radius=6)
         pygame.draw.rect(surf, BORDER_COLOR, (panel_x, panel_y, panel_w, panel_h), 1, border_radius=6)
 
